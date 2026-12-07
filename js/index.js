@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/browser";
 import { Integrations } from "@sentry/tracing";
 import { Wasm as WasmIntegration } from "@sentry/wasm";
 import { boot } from "./boot";
-if (!window.location.host.startsWith("localhost")) {
+if (false) {
   Sentry.init({
     dsn: "https://4bf8c3ab764f40569d573fc4021efe40@o40136.ingest.sentry.io/1331284",
 
@@ -57,7 +57,7 @@ if (mobileAndTabletcheck()) {
   };
 }
 
-if ("serviceWorker" in navigator) {
+if (false) {
   window.addEventListener("load", () => {
     navigator.serviceWorker
       .register("/service-worker.js")
@@ -140,5 +140,5 @@ document.addEventListener("paste", function (event) {
   }
 });
 
-(adsbygoogle = window.adsbygoogle || []).push({});
+
 export { canvas, width, height, universe, reset };

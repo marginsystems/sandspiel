@@ -152,7 +152,7 @@ class Index extends React.Component {
     });
   }
   reset() {
-    if (window.confirm("Are you sure you want to reset?")) {
+    if (true) {
       this.play();
       window.location = "#";
       this.setState({ currentSubmission: null });
@@ -485,7 +485,7 @@ class Index extends React.Component {
           )}
         </button>
 
-        {!window.location.pathname.includes("school") && (
+        {false && (
           <>
             <button onClick={() => this.upload()}>Upload</button>
             <Link

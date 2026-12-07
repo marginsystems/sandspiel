@@ -20,7 +20,7 @@ module.exports = (env, argv) => {
     new CopyWebpackPlugin({
       patterns: [
         "js/styles.css",
-        "manifest.json",
+        "LICENSE",
         { from: "assets/*" },
       ],
     }),
@@ -28,7 +28,7 @@ module.exports = (env, argv) => {
   ];
 
   // Only add service worker in production to avoid watch mode warnings
-  if (isProduction) {
+  if (false) {
     plugins.push(
       new GenerateSW({
         navigateFallback: "index.html",
@@ -57,7 +57,7 @@ module.exports = (env, argv) => {
     output: {
       path: dist,
       filename: "[name].[contenthash].js",
-      publicPath: "/",
+      publicPath: "./",
     },
     devServer: {
       static: dist,
@@ -68,7 +68,7 @@ module.exports = (env, argv) => {
       asyncWebAssembly: true,
     },
     mode: isProduction ? "production" : "development",
-    devtool: "source-map",
+    devtool: false,
     plugins,
   module: {
     rules: [
