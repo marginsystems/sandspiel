@@ -1,601 +1,1010 @@
 import React from "react";
-import { Link } from "react-router-dom";
-import * as Sentry from "@sentry/browser";
-
-import * as wasm from "../../crate/pkg/sandtable_bg.wasm";
+import ReactDOM from "react-dom";
 import { Species } from "../../crate/pkg/sandtable";
-const memory = wasm.memory;
+import {
+  universe,
+  reset,
+  setCanvasTheme,
+  loadWorldPreset,
+  discoveryEngine,
+} from "../index.js";
+import {
+  ELEMENTS,
+  ELEMENT_GROUPS,
+  WIND_ID,
+  getElementMeta,
+} from "../elements";
+import { PRESETS } from "../presets";
+import {
+  unlockAudio,
+  isMuted,
+  toggleMuted,
+  onMuteChange,
+  playClick,
+  playUndo,
+  playReset,
+  playPreset,
+  playTutorialStep,
+} from "../audio";
+import AlchemyGuide from "./guide";
 
-import { height, universe, width, reset } from "../index.js";
-import { snapshot, pallette } from "../render.js";
-import { functions, storage } from "../api.js";
-import SignInButton from "./signinButton.js";
-import { svgToImageData, rgbaToSpecies } from "../convertSVG";
-import { fetchVotedIds } from "../votes.js";
+const TUTORIAL_KEY = "sandspiel_owa_tutorial_done_v1";
+const sizeMap = [2, 5, 11, 22, 38];
+const sizeLabels = ["XS", "S", "M", "L", "XL"];
 
-import Menu from "./menu";
-
-window.species = Species;
-let pallette_data = pallette();
-
-const ElementButton = (name, selectedElement, setElement) => {
-  let elementID = Species[name];
-
-  let color = pallette_data[elementID];
-  let selected = elementID == selectedElement;
-
-  let background = "inherit";
-  if (elementID == 14) {
-    background = `linear-gradient(45deg, 
-    rgba(202, 121, 125, 0.25), 
-    rgba(169, 120, 200, 0.25), 
-    rgba(117, 118, 195, 0.25), 
-    rgba(117, 196, 193, 0.25), 
-    rgba(122, 203, 168, 0.25), 
-    rgba(185, 195, 117, 0.25), 
-    rgba(204, 186, 122, 0.25))`;
-    if (selected) {
-      background = background.replace(/0.25/g, "1.0");
-    }
+function readTutorialDone() {
+  try {
+    return localStorage.getItem(TUTORIAL_KEY) === "1";
+  } catch (_) {
+    return false;
   }
-  return (
-    <button
-      className={selected ? "selected" : ""}
-      key={name}
-      onClick={() => {
-        setElement(elementID);
-      }}
-      style={{
-        background,
-        backgroundColor: selected ? color.replace("0.25", "1.5") : color,
-      }}
-    >
-      {"  "}
-      {name}
-      {"  "}
-    </button>
-  );
-};
+}
 
-let sizeMap = [1, 3, 7, 19, 39];
+function saveTutorialDone() {
+  try {
+    localStorage.setItem(TUTORIAL_KEY, "1");
+  } catch (_) {}
+}
 
 class Index extends React.Component {
   constructor(props) {
     super(props);
 
-    this.state = {
-      submissionMenuOpen: false,
-      paused: false,
-      submitting: false,
-      size: 2,
-      dataURL: {},
-      currentSubmission: null,
-      selectedElement: Species.Water,
-    };
-    window.UI = this;
-    //if we start in the background, pause;
-    if (
-      this.props.location.pathname !== "/" &&
-      this.props.location.pathname !== "/school"
-    ) {
-      window.setTimeout(() => this.pause(), 50);
-    }
+    const initialAlchemy = discoveryEngine.getSnapshot();
 
-    this.load();
+    this.state = {
+      paused: false,
+      size: 2,
+      selectedElement: Species.Sand,
+      hoveredElement: null,
+      showMenu: true,
+      hasStarted: false,
+      activePreset: "garden",
+      darkMode: !!window.sandDarkMode,
+      muted: isMuted(),
+      isFullscreen: false,
+      guideOpen: false,
+      guideTab: "discoveries",
+      tutorialStep: readTutorialDone() ? -1 : 0,
+      tutorialPaintedElements: {},
+      alchemy: initialAlchemy,
+      toast: null,
+    };
+
+    window.UI = this;
+    window.species = Species;
+    this.toastTimer = null;
+    this.handleKeyDown = this.handleKeyDown.bind(this);
+    this.handleFullscreenChange = this.handleFullscreenChange.bind(this);
   }
 
   componentDidMount() {
-    this.unregisterAuthObserver = firebase.auth().onAuthStateChanged((user) => {
-      if (user && this.state.currentSubmission) {
-        this.checkLiked(this.state.currentSubmission.id);
-      }
+    window.addEventListener("keydown", this.handleKeyDown);
+    document.addEventListener("fullscreenchange", this.handleFullscreenChange);
+    this.unsubMute = onMuteChange((muted) => {
+      this.setState({ muted });
     });
   }
 
   componentWillUnmount() {
-    if (this.unregisterAuthObserver) {
-      this.unregisterAuthObserver();
+    window.removeEventListener("keydown", this.handleKeyDown);
+    document.removeEventListener(
+      "fullscreenchange",
+      this.handleFullscreenChange
+    );
+    if (this.unsubMute) this.unsubMute();
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+  }
+
+  handleFullscreenChange() {
+    const isFs = !!document.fullscreenElement;
+    this.setState({ isFullscreen: isFs });
+  }
+
+  handleAlchemyUpdate(snapshot) {
+    this.setState({ alchemy: snapshot });
+  }
+
+  handleDiscoveryUnlock(discovery, snapshot) {
+    if (this.toastTimer) clearTimeout(this.toastTimer);
+    this.setState((prev) => {
+      let nextStep = prev.tutorialStep;
+      if (prev.tutorialStep === 1 && discovery.id !== "first_stroke") {
+        nextStep = 2;
+        playTutorialStep();
+      }
+      return {
+        alchemy: snapshot,
+        tutorialStep: nextStep,
+        toast: {
+          id: discovery.id + "_" + Date.now(),
+          name: discovery.name,
+          points: discovery.points,
+        },
+      };
+    });
+    this.toastTimer = window.setTimeout(() => {
+      this.setState({ toast: null });
+    }, 3800);
+  }
+
+  handleUserPainted(elementId) {
+    if (this.state.showMenu) {
+      this.setState({ showMenu: false, hasStarted: true });
+    }
+    const { tutorialStep, tutorialPaintedElements } = this.state;
+    if (tutorialStep === 0) {
+      const nextMap = Object.assign({}, tutorialPaintedElements);
+      nextMap[elementId] = true;
+      playTutorialStep();
+      this.setState({
+        tutorialStep: 1,
+        tutorialPaintedElements: nextMap,
+      });
+    } else if (tutorialStep === 1 && !tutorialPaintedElements[elementId]) {
+      const nextMap = Object.assign({}, tutorialPaintedElements);
+      nextMap[elementId] = true;
+      if (Object.keys(nextMap).length >= 2) {
+        playTutorialStep();
+        this.setState({
+          tutorialStep: 2,
+          tutorialPaintedElements: nextMap,
+        });
+      } else {
+        this.setState({ tutorialPaintedElements: nextMap });
+      }
     }
   }
 
-  // Marks the loaded submission as liked if the signed-in user already voted.
-  checkLiked(id) {
-    fetchVotedIds([id]).then((voted) => {
-      const { currentSubmission } = this.state;
-      if (voted.has(id) && currentSubmission && currentSubmission.id === id) {
-        this.setState({
-          currentSubmission: { ...currentSubmission, liked: true },
-        });
+  handleKeyDown(event) {
+    if (
+      event.target &&
+      (event.target.tagName === "INPUT" || event.target.tagName === "TEXTAREA")
+    ) {
+      return;
+    }
+
+    const key = event.key;
+
+    // Undo (Cmd/Ctrl+Z or plain Z)
+    if (
+      ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "z") ||
+      (!event.ctrlKey && !event.metaKey && !event.altKey && key.toLowerCase() === "z")
+    ) {
+      event.preventDefault();
+      this.undo();
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (key === "Escape") {
+      event.preventDefault();
+      if (this.state.guideOpen) {
+        this.closeGuide();
+      } else if (this.state.showMenu && this.state.hasStarted) {
+        this.startPlay();
+      } else {
+        this.openMenu();
       }
+      return;
+    }
+
+    if (this.state.guideOpen) return;
+
+    if (key === " " || key === "Spacebar") {
+      event.preventDefault();
+      if (this.state.showMenu) {
+        this.startPlay();
+      } else {
+        this.togglePause();
+      }
+      return;
+    }
+
+    const lower = key.toLowerCase();
+    if (lower === "r") {
+      event.preventDefault();
+      this.clearCanvas();
+    } else if (lower === "m") {
+      event.preventDefault();
+      this.handleToggleMute();
+    } else if (lower === "f") {
+      event.preventDefault();
+      this.toggleFullscreen();
+    } else if (lower === "h" || key === "?") {
+      event.preventDefault();
+      this.openGuide("discoveries");
+    } else if (key === "[") {
+      event.preventDefault();
+      this.stepBrushSize(-1);
+    } else if (key === "]") {
+      event.preventDefault();
+      this.stepBrushSize(1);
+    } else {
+      // Quick element shortcuts (1-9, 0, E)
+      const match = ELEMENTS.find(
+        (el) => el.shortcut && el.shortcut.toLowerCase() === lower
+      );
+      if (match) {
+        event.preventDefault();
+        this.selectElement(match.id);
+      }
+    }
+  }
+
+  startPlay() {
+    unlockAudio();
+    playClick();
+    window.paused = false;
+    discoveryEngine.setActive(true);
+    this.setState({
+      showMenu: false,
+      hasStarted: true,
+      paused: false,
     });
   }
 
-  componentDidUpdate(prevProps) {
-    if (
-      this.props.location.pathname === "/" &&
-      prevProps.location.pathname !== "/" &&
-      this.state.currentSubmission
-    ) {
-      window.location = `#${this.state.currentSubmission.id}`;
-      return;
-    }
-    if (
-      this.props.location.pathname !== "/" &&
-      prevProps.location.pathname == "/"
-    ) {
-      this.pause();
-    }
-    if (
-      prevProps.location.hash === "" ||
-      prevProps.location.hash != this.props.location.hash
-    ) {
-      this.load();
-    }
+  openMenu() {
+    playClick();
+    discoveryEngine.submitFinalScore();
+    this.setState({ showMenu: true, guideOpen: false });
   }
-  togglePause() {
-    window.paused = !this.state.paused;
-    this.setState({ paused: !this.state.paused });
+
+  openGuide(tab) {
+    unlockAudio();
+    playClick();
+    this.setState({
+      guideOpen: true,
+      guideTab: tab || "discoveries",
+    });
   }
-  play() {
+
+  closeGuide() {
+    playClick();
+    this.setState({ guideOpen: false });
+  }
+
+  restartTutorial() {
+    unlockAudio();
     window.paused = false;
-    this.setState({ paused: false });
+    discoveryEngine.setActive(true);
+    this.setState({
+      showMenu: false,
+      hasStarted: true,
+      paused: false,
+      guideOpen: false,
+      tutorialStep: 0,
+      tutorialPaintedElements: {},
+    });
   }
-  pause() {
-    window.paused = true;
-    this.setState({ paused: true });
+
+  dismissTutorial() {
+    playClick();
+    saveTutorialDone();
+    this.setState({ tutorialStep: -1 });
+  }
+
+  advanceTutorial() {
+    playTutorialStep();
+    this.setState((prev) => {
+      if (prev.tutorialStep >= 2) {
+        saveTutorialDone();
+        return { tutorialStep: -1 };
+      }
+      return { tutorialStep: prev.tutorialStep + 1 };
+    });
+  }
+
+  togglePause() {
+    unlockAudio();
+    playClick();
+    const next = !this.state.paused;
+    window.paused = next;
+    this.setState({ paused: next });
+  }
+
+  undo() {
+    unlockAudio();
+    playUndo();
+    reset();
+    universe.pop_undo();
+  }
+
+  clearCanvas() {
+    unlockAudio();
+    playReset();
+    discoveryEngine.submitFinalScore();
+    window.paused = false;
+    reset();
+    universe.push_undo();
+    this.setState({ paused: false, activePreset: "blank" });
+  }
+
+  selectPreset(presetId, closeMenuAfter) {
+    unlockAudio();
+    playPreset();
+    window.paused = false;
+    discoveryEngine.setActive(true);
+    loadWorldPreset(presetId, presetId === "garden");
+    const nextState = {
+      activePreset: presetId,
+      paused: false,
+      hasStarted: true,
+    };
+    if (closeMenuAfter) nextState.showMenu = false;
+    if (presetId === "fireworks") {
+      nextState.selectedElement = Species.Fire;
+    } else if (presetId === "volcano") {
+      nextState.selectedElement = Species.Water;
+    } else if (presetId === "garden") {
+      nextState.selectedElement = Species.Seed;
+    }
+    this.setState(nextState);
+  }
+
+  selectElement(id) {
+    unlockAudio();
+    playClick();
+    this.setState({ selectedElement: id }, () => {
+      if (window.refreshBrushCursor) window.refreshBrushCursor();
+    });
   }
 
   setSize(event, size) {
-    event.preventDefault();
-    this.setState({
-      size,
+    if (event && event.preventDefault) event.preventDefault();
+    unlockAudio();
+    playClick();
+    this.setState({ size }, () => {
+      if (window.refreshBrushCursor) window.refreshBrushCursor();
     });
   }
-  reset() {
-    if (true) {
-      this.play();
-      window.location = "#";
-      this.setState({ currentSubmission: null });
-      reset();
-    }
-  }
-  menu() {
-    this.pause();
-    this.setState({ submissionMenuOpen: true });
+
+  stepBrushSize(delta) {
+    this.setState((prev) => {
+      const next = Math.max(0, Math.min(sizeMap.length - 1, prev.size + delta));
+      if (next === prev.size) return null;
+      return { size: next };
+    });
   }
 
-  closeMenu() {
-    this.play();
-    this.setState({ submissionMenuOpen: false });
+  toggleTheme() {
+    unlockAudio();
+    playClick();
+    const nextDark = !this.state.darkMode;
+    setCanvasTheme(nextDark);
+    this.setState({ darkMode: nextDark });
   }
-  upload() {
-    let dataURL = snapshot(universe);
-    const cells = new Uint8Array(
-      memory.buffer,
-      universe.cells(),
-      width * height * 4
-    );
 
-    // Create canvas
-    let canvas = document.createElement("canvas"),
-      context = canvas.getContext("2d"),
-      imgData = context.createImageData(width, height);
+  handleToggleMute() {
+    const muted = toggleMuted();
+    this.setState({ muted });
+  }
 
-    canvas.height = height;
-    canvas.width = width;
-
-    // fill imgData with data from cells
-    // transpose for historical compatability
-    for (let x = 0; x < width; x++) {
-      for (let y = 0; y < height; y++) {
-        let cell_index = (y + x * height) * 4;
-        let img_index = (x + y * width) * 4;
-        for (var i = 0; i < 4; i++) {
-          if (i % 4 == 3) {
-            imgData.data[img_index + i] = 255;
-          } else {
-            imgData.data[img_index + i] = cells[cell_index + i];
-          }
+  toggleFullscreen() {
+    unlockAudio();
+    playClick();
+    const doc = document;
+    const el = doc.documentElement;
+    try {
+      if (!doc.fullscreenElement) {
+        if (el.requestFullscreen) {
+          el.requestFullscreen().catch(() => {});
+        } else if (el.webkitRequestFullscreen) {
+          el.webkitRequestFullscreen();
+        }
+      } else {
+        if (doc.exitFullscreen) {
+          doc.exitFullscreen().catch(() => {});
+        } else if (doc.webkitExitFullscreen) {
+          doc.webkitExitFullscreen();
         }
       }
-    }
-    // put data to context at (0, 0)
-    context.putImageData(imgData, 0, 0);
-
-    let cellData = canvas.toDataURL("image/png");
-
-    this.pause();
-    this.setState({
-      data: { dataURL, cells: cellData },
-      submissionMenuOpen: true,
-    });
-  }
-  rateLimited() {
-    var postList = JSON.parse(localStorage.getItem("postList") || "[]");
-    postList = postList.filter((post) => Date.now() - 1000 * 60 * 5 < post);
-
-    if (postList.length >= 3) {
-      Sentry.captureMessage("RATELIMIT");
-      return true;
-    }
-    return false;
-  }
-  submit() {
-    let { title = "", data, currentSubmission } = this.state;
-
-    let { dataURL, cells } = data;
-    let { currentUser } = firebase.auth();
-    if (!currentUser) {
-      window.alert("Please sign in to post!");
-      return;
-    }
-    title = title.replace(
-      "[profile]",
-      `https://sandspiel.club/browse/search/?user=${currentUser.uid}`
-    );
-
-    let payload = {
-      title,
-      image: dataURL,
-      parent_id: currentSubmission?.data?.id,
-      cells,
-    };
-
-    const recordPost = () => {
-      var postList = JSON.parse(localStorage.getItem("postList") || "[]");
-      postList = postList.filter((post) => Date.now() - 1000 * 60 * 3 < post);
-      postList.push(Date.now());
-      localStorage.setItem("postList", JSON.stringify(postList));
-    };
-
-    const errorMessages = {
-      202: "This exact creation has already been posted.",
-      301: "Please verify your email address before posting.",
-      302: "Too many posts from your network today. Try again later.",
-      400: "This creation couldn't be validated. Try uploading again.",
-      401: "Your account has been banned from posting.",
-      418: "That title isn't allowed. Please choose another.",
-      429: "You're posting too fast. Wait a few minutes and try again.",
-    };
-
-    this.setState({ submitting: true });
-    currentUser
-      .getIdToken()
-      .then((token) =>
-        fetch(functions._url("api/creations"), {
-          method: "POST",
-          body: JSON.stringify(payload), // data can be `string` or {object}!
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + token,
-          },
-        })
-      )
-      .then((res) => {
-        if (!res.ok) {
-          throw new Error(
-            errorMessages[res.status] ||
-              `Upload failed (HTTP ${res.status}). Please try again.`
-          );
-        }
-        return res.json();
-      })
-      .then((response) => {
-        console.log("Success:", JSON.stringify(response));
-        recordPost();
-        this.setState({ submissionMenuOpen: false, submitting: false });
-        this.play();
-      })
-      .catch((error) => {
-        console.error("Error:", error);
-        window.alert(error.message || "Upload failed. Please try again.");
-        this.setState({ submitting: false });
-      });
+    } catch (_) {}
   }
 
-  async loadSVG(svgString) {
-    const imgData = await svgToImageData(svgString);
+  renderStageOverlays() {
+    const {
+      showMenu,
+      hasStarted,
+      paused,
+      activePreset,
+      darkMode,
+      muted,
+      isFullscreen,
+      guideOpen,
+      guideTab,
+      tutorialStep,
+      alchemy,
+      toast,
+    } = this.state;
 
-    const cellsData = new Uint8Array(
-      memory.buffer,
-      universe.cells(),
-      width * height * 4
-    );
+    const overlaysRoot = document.getElementById("stage-overlays");
+    if (!overlaysRoot) return null;
 
-    reset();
-    window.stopboot = true;
-
-    for (let i = 0, len = width * height * 4; i < len; i += 4) {
-      const species = rgbaToSpecies(
-        imgData.data[i],
-        imgData.data[i + 1],
-        imgData.data[i + 2],
-        imgData.data[i + 3]
-      );
-      cellsData[i] = species; // should be 0 to 19
-      cellsData[i + 1] = Math.floor(100 + Math.random() * 50); // register A
-      cellsData[i + 2] = 0; // register B
-      cellsData[i + 3] = 0; // clock
-    }
-    universe.flush_undos();
-    universe.push_undo();
-
-    this.pause();
-  }
-
-  load() {
-    let { location } = this.props;
-    let id = location.hash.replace(/#/, "");
-    if (id === "") {
-      return;
-    }
-
-    if (this.state.currentSubmission && this.state.currentSubmission.id == id) {
-      return;
-    }
-
-    fetch(functions._url(`api/creations/${id}`), {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-      },
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (!data || !data.id) throw new Error("submission not found");
-        storage
-          .refFromURL(
-            `gs://sandtable-8d0f7.appspot.com/creations/${data.id}.data.png`
-          )
-          .getDownloadURL()
-          .then((dlurl) => {
-            fetch(dlurl, {
-              method: "GET",
-            })
-              .then((res) => res.blob())
-              .then((blob) => {
-                this.setState({ currentSubmission: { id, data } });
-                this.checkLiked(id);
-
-                var url = URL.createObjectURL(blob);
-                var img = new Image();
-                img.src = url;
-                img.onload = () => {
-                  var canvas = document.createElement("canvas");
-                  canvas.width = width;
-                  canvas.height = height;
-                  var ctx = canvas.getContext("2d");
-
-                  ctx.translate(canvas.width / 2, canvas.height / 2);
-                  ctx.rotate((-90 * Math.PI) / 180);
-                  ctx.scale(-1, 1.0);
-                  ctx.translate(-canvas.width / 2, -canvas.height / 2);
-
-                  ctx.drawImage(img, 0, 0);
-                  var imgData = ctx.getImageData(
-                    0,
-                    0,
-                    canvas.width,
-                    canvas.height
-                  );
-
-                  const cellsData = new Uint8Array(
-                    memory.buffer,
-                    universe.cells(),
-                    width * height * 4
-                  );
-
-                  reset();
-                  window.stopboot = true;
-
-                  for (var i = 0; i < width * height * 4; i++) {
-                    cellsData[i] = imgData.data[i];
-                  }
-                  universe.flush_undos();
-                  universe.push_undo();
-                  this.pause();
-                };
-              })
-              .catch((error) => console.error("Error:", error));
-          })
-          .catch((error) => console.error("Error:", error));
-      })
-      .catch((error) => {
-        console.error("Error:", error);
-      });
-  }
-  incScore() {
-    let { currentSubmission } = this.state;
-    if (!currentSubmission || currentSubmission.liked) return;
-    let { id } = currentSubmission;
-    const { currentUser } = firebase.auth();
-    if (!currentUser) {
-      window.alert("Please sign in to vote!");
-      return;
-    }
-    if (!currentUser.emailVerified) {
-      window.alert(`Please verify your email ${currentUser.email} to vote!`);
-      return;
-    }
-    // creations/:id/vote
-    currentUser
-      .getIdToken()
-      .then((token) =>
-        fetch(functions._url(`api/creations/${id}/vote`), {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: "Bearer " + token,
-          },
-        })
-      )
-      .then((res) => {
-        if (res.status === 301) {
-          // already voted: just reflect that
-          if (this.state.currentSubmission?.id === id) {
-            this.setState({
-              currentSubmission: { ...this.state.currentSubmission, liked: true },
-            });
-          }
-          return null;
-        }
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (data && this.state.currentSubmission?.id === id) {
-          this.setState({
-            currentSubmission: {
-              ...this.state.currentSubmission,
-              data,
-              liked: true,
-            },
-          });
-        }
-      })
-      .catch((e) => {
-        console.error(e);
-      });
-  }
-
-  render() {
-    let { size, paused, selectedElement, currentSubmission } = this.state;
-    let hash =
-      currentSubmission && currentSubmission.id
-        ? `#${currentSubmission.id}`
-        : "";
-    return (
+    const content = (
       <React.Fragment>
-        <button
-          onClick={() => this.togglePause()}
-          className={paused ? "selected" : ""}
-        >
-          {paused ? (
-            <svg height="20" width="20" id="d" viewBox="0 0 300 300">
-              <polygon id="play" points="0,0 , 300,150 0,300" />
-            </svg>
-          ) : (
-            <svg height="20" width="20" id="d" viewBox="0 0 300 300">
-              <polygon id="bar2" points="0,0 110,0 110,300 0,300" />
-              <polygon id="bar1" points="190,0 300,0 300,300 190,300" />
-            </svg>
-          )}
-        </button>
-
-        {false && (
-          <>
-            <button onClick={() => this.upload()}>Upload</button>
-            <Link
-              to={{
-                pathname: "/browse/",
-                hash,
-              }}
-            >
-              <button>Browse</button>
-            </Link>
-          </>
-        )}
-
-        <button onClick={() => this.reset()}>Reset</button>
-        <Link
-          to={{
-            pathname: "/info/",
-            hash,
-          }}
-        >
-          <button>Info</button>
-        </Link>
-
-        {/* {paused && <button onClick={() => universe.tick()}>Tick</button>} */}
-        <span className="sizes">
-          {sizeMap.map((v, i) => (
-            <button
-              key={i}
-              className={i == size ? "selected" : ""}
-              onClick={(e) => this.setSize(e, i)}
-              style={{ padding: "0px" }}
-            >
-              <svg height="23" width="23" id="d" viewBox="0 0 100 100">
-                <circle cx="50" cy="50" r={3 + v} />
-              </svg>
-            </button>
-          ))}
-        </span>
-        <button
-          onClick={() => {
-            reset();
-            universe.pop_undo();
-          }}
-          style={{ fontSize: 35 }}
-        >
-          ↜
-        </button>
-        <button
-          className={-1 == selectedElement ? "selected" : ""}
-          key={name}
-          onClick={() => {
-            this.setState({ selectedElement: -1 });
-          }}
-        >
-          Wind
-        </button>
-        {Object.keys(Species)
-          .filter((x) => !Number.isInteger(Number.parseInt(x)))
-          .map((n) =>
-            ElementButton(n, selectedElement, (id) =>
-              this.setState({ selectedElement: id })
-            )
-          )}
-        {/* <span className="promo">
-          *new*{" "}
-          <a href="https://orb.farm" target="_blank">
-            orb.farm
-          </a>
-        </span> */}
-        {this.state.currentSubmission && (
-          <div className="submission-title">
-            <button
-              onClick={() => this.incScore()}
-              title={
-                this.state.currentSubmission.liked ? "You liked this" : "Like"
-              }
-            >
-              {this.state.currentSubmission.liked ? "🖤" : "+♡"}
-              {this.state.currentSubmission.data.score}{" "}
-            </button>
-            {this.state.currentSubmission.data.title}
+        {/* Discovery Unlock Toast */}
+        {toast && (
+          <div className="discovery-toast" key={toast.id} role="status">
+            <span className="toast-spark">✦</span>
+            <div className="toast-text">
+              <div className="toast-kicker">ALCHEMY DISCOVERY</div>
+              <div className="toast-title">{toast.name}</div>
+            </div>
+            <span className="toast-pts mono-num">+{toast.points}</span>
           </div>
         )}
 
-        {this.state.submissionMenuOpen && (
-          <Menu close={() => this.closeMenu()}>
-            <h4>Share your creation with the people! (try using #hashtags)</h4>
-            <p>
-              Please be nice. Users who post hateful or sexually explicit
-              content will be banned.
-            </p>
-            <img src={this.state.data.dataURL} className="submissionImg" />
-            <SignInButton>
-              <div style={{ display: "flex" }}>
-                <input
-                  maxlength="200"
-                  placeholder="Title"
-                  onChange={(e) => this.setState({ title: e.target.value })}
-                />
+        {/* Non-blocking 3-Step Interactive Tutorial */}
+        {!showMenu && !guideOpen && tutorialStep >= 0 && (
+          <div className="tutorial-coach" role="region" aria-label="Tutorial">
+            <div className="tutorial-top">
+              <div className="tutorial-steps">
+                <span className="tutorial-pill">
+                  TUTORIAL {tutorialStep + 1} / 3
+                </span>
+                <div className="step-dots">
+                  {[0, 1, 2].map((idx) => (
+                    <span
+                      key={idx}
+                      className={
+                        idx === tutorialStep
+                          ? "step-dot active"
+                          : idx < tutorialStep
+                          ? "step-dot done"
+                          : "step-dot"
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="tutorial-skip"
+                onClick={() => this.dismissTutorial()}
+                title="Skip tutorial"
+              >
+                Skip ✕
+              </button>
+            </div>
+
+            {tutorialStep === 0 && (
+              <div className="tutorial-body">
+                <div className="tutorial-headline">Paint with Elements</div>
+                <p className="tutorial-copy">
+                  Click and drag anywhere on the canvas to pour{" "}
+                  <strong>Sand</strong>, <strong>Water</strong>, or{" "}
+                  <strong>Seeds</strong>. Scroll or press <kbd>[</kbd>{" "}
+                  <kbd>]</kbd> to change brush size.
+                </p>
+                <div className="tutorial-actions">
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.selectElement(Species.Sand)}
+                  >
+                    <span
+                      className="el-dot"
+                      style={{ backgroundColor: "#e6b86a" }}
+                    />
+                    Select Sand
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.selectElement(Species.Water)}
+                  >
+                    <span
+                      className="el-dot"
+                      style={{ backgroundColor: "#4da3ff" }}
+                    />
+                    Select Water
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-next"
+                    onClick={() => this.advanceTutorial()}
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tutorialStep === 1 && (
+              <div className="tutorial-body">
+                <div className="tutorial-headline">Spark an Alchemy Reaction</div>
+                <p className="tutorial-copy">
+                  Mix elements to discover hidden reactions! Try{" "}
+                  <strong>Seed + Sand</strong> for flowers,{" "}
+                  <strong>Lava + Water</strong> to forge Stone, or{" "}
+                  <strong>Fire + Oil</strong> for smoke.
+                </p>
+                <div className="tutorial-actions">
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.selectElement(Species.Seed)}
+                  >
+                    <span
+                      className="el-dot"
+                      style={{ backgroundColor: "#f472b6" }}
+                    />
+                    Try Seed
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.selectElement(Species.Lava)}
+                  >
+                    <span
+                      className="el-dot"
+                      style={{ backgroundColor: "#ff4d3d" }}
+                    />
+                    Try Lava
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.selectElement(Species.Fire)}
+                  >
+                    <span
+                      className="el-dot"
+                      style={{ backgroundColor: "#ff8c38" }}
+                    />
+                    Try Fire
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-next"
+                    onClick={() => this.advanceTutorial()}
+                  >
+                    Next →
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {tutorialStep === 2 && (
+              <div className="tutorial-body">
+                <div className="tutorial-headline">
+                  Unlock All 14 Discoveries
+                </div>
+                <p className="tutorial-copy">
+                  Experiment with <strong>Cloner</strong>,{" "}
+                  <strong>Rockets</strong>, <strong>Acid</strong>, and{" "}
+                  <strong>Wind</strong> to unlock all 14 alchemy discoveries and
+                  climb the leaderboard!
+                </p>
+                <div className="tutorial-actions">
+                  <button
+                    type="button"
+                    className="tut-chip"
+                    onClick={() => this.openGuide("discoveries")}
+                  >
+                    View Recipes ({alchemy.unlockedCount}/{alchemy.totalCount})
+                  </button>
+                  <button
+                    type="button"
+                    className="tut-next primary"
+                    onClick={() => this.dismissTutorial()}
+                  >
+                    Start Creating ✓
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Paused floating pill */}
+        {!showMenu && !guideOpen && paused && (
+          <button
+            type="button"
+            className="paused-pill"
+            onClick={() => this.togglePause()}
+          >
+            <span className="paused-dot" />
+            PAUSED — Click or press Space to resume
+          </button>
+        )}
+
+        {/* Start / Pause Menu Overlay */}
+        {showMenu && (
+          <div className="title-overlay" role="dialog" aria-label="Sandspiel Menu">
+            <div className="title-card">
+              <div className="title-hero">
+                <div className="title-emblem" aria-hidden="true">
+                  <span style={{ background: "#e6b86a" }} />
+                  <span style={{ background: "#4da3ff" }} />
+                  <span style={{ background: "#4ade80" }} />
+                  <span style={{ background: "#f472b6" }} />
+                </div>
+                <h1 className="title-wordmark">SANDSPIEL</h1>
+                <p className="title-tagline">
+                  Falling-sand physics &amp; elemental alchemy sandbox
+                </p>
+              </div>
+
+              <div className="title-stats">
+                <div className="stat-box">
+                  <span className="stat-label">SCORE</span>
+                  <span className="stat-val mono-num">{alchemy.score}</span>
+                </div>
+                <div className="stat-box">
+                  <span className="stat-label">DISCOVERIES</span>
+                  <span className="stat-val mono-num">
+                    {alchemy.unlockedCount} / {alchemy.totalCount}
+                  </span>
+                </div>
+                <div className="stat-box">
+                  <span className="stat-label">BEST</span>
+                  <span className="stat-val mono-num">{alchemy.bestScore}</span>
+                </div>
+              </div>
+
+              <div className="title-cta-row">
                 <button
-                  disabled={this.state.submitting || this.rateLimited()}
-                  onClick={() => this.submit()}
+                  type="button"
+                  className="btn-primary-lg"
+                  onClick={() => this.startPlay()}
                 >
-                  Submit
+                  {hasStarted ? "Resume Sandbox" : "Play Sandbox"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-lg"
+                  onClick={() => this.restartTutorial()}
+                >
+                  Tutorial
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary-lg"
+                  onClick={() => this.openGuide("discoveries")}
+                >
+                  Recipes
                 </button>
               </div>
-            </SignInButton>
-          </Menu>
+
+              <div className="presets-section">
+                <div className="presets-header">STARTER WORLDS</div>
+                <div className="presets-grid">
+                  {PRESETS.map((p) => (
+                    <button
+                      type="button"
+                      key={p.id}
+                      className={
+                        activePreset === p.id
+                          ? "preset-card active"
+                          : "preset-card"
+                      }
+                      onClick={() => this.selectPreset(p.id, true)}
+                    >
+                      <span
+                        className="preset-swatch"
+                        style={{ backgroundColor: p.accent }}
+                      />
+                      <span className="preset-text">
+                        <span className="preset-name">{p.name}</span>
+                        <span className="preset-desc">{p.tagline}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="title-footer-row">
+                <button
+                  type="button"
+                  className="mini-toggle"
+                  onClick={() => this.toggleTheme()}
+                >
+                  {darkMode ? "☾ Midnight Canvas" : "☀ Paper Canvas"}
+                </button>
+                <button
+                  type="button"
+                  className="mini-toggle"
+                  onClick={() => this.handleToggleMute()}
+                >
+                  {muted ? "✕ Sound Muted" : "♪ Sound On"}
+                </button>
+                <button
+                  type="button"
+                  className="mini-toggle"
+                  onClick={() => this.toggleFullscreen()}
+                >
+                  {isFullscreen ? "⤢ Exit Fullscreen" : "⤢ Fullscreen"}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Alchemy Guide Modal */}
+        {guideOpen && (
+          <AlchemyGuide
+            initialTab={guideTab}
+            alchemy={alchemy}
+            onClose={() => this.closeGuide()}
+            onSelectElement={(id) => this.selectElement(id)}
+            onRestartTutorial={() => this.restartTutorial()}
+          />
         )}
       </React.Fragment>
+    );
+
+    return ReactDOM.createPortal(content, overlaysRoot);
+  }
+
+  render() {
+    const {
+      size,
+      paused,
+      selectedElement,
+      hoveredElement,
+      darkMode,
+      muted,
+      isFullscreen,
+      alchemy,
+    } = this.state;
+
+    const inspectedId =
+      hoveredElement !== null ? hoveredElement : selectedElement;
+    const inspected = getElementMeta(inspectedId);
+    const pct = Math.round(
+      (alchemy.unlockedCount / Math.max(1, alchemy.totalCount)) * 100
+    );
+
+    return (
+      <div className="studio-dock">
+        {this.renderStageOverlays()}
+
+        {/* Dock Top Bar */}
+        <div className="dock-header">
+          <button
+            type="button"
+            className="dock-brand-btn"
+            onClick={() => this.openMenu()}
+            title="Open Menu & Starter Worlds (Esc)"
+          >
+            <span className="brand-gems" aria-hidden="true">
+              <i style={{ background: "#e6b86a" }} />
+              <i style={{ background: "#4da3ff" }} />
+              <i style={{ background: "#4ade80" }} />
+            </span>
+            <span className="brand-title">SANDSPIEL</span>
+          </button>
+
+          <div className="dock-header-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => this.openGuide("discoveries")}
+              title="Alchemy Guide & Recipes (H)"
+              aria-label="Guide"
+            >
+              ?
+            </button>
+            <button
+              type="button"
+              className={muted ? "icon-btn muted" : "icon-btn"}
+              onClick={() => this.handleToggleMute()}
+              title={muted ? "Unmute Audio (M)" : "Mute Audio (M)"}
+              aria-label="Toggle Sound"
+            >
+              {muted ? (
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              className={isFullscreen ? "icon-btn active" : "icon-btn"}
+              onClick={() => this.toggleFullscreen()}
+              title="Toggle Fullscreen (F)"
+              aria-label="Fullscreen"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => this.openMenu()}
+              title="Menu & Starter Worlds (Esc)"
+              aria-label="Menu"
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Alchemy Score & Discoveries Card */}
+        <button
+          type="button"
+          className="alchemy-hud-card"
+          onClick={() => this.openGuide("discoveries")}
+          title="Open Alchemy Discoveries & Recipes"
+        >
+          <div className="alchemy-hud-row">
+            <div>
+              <div className="hud-kicker">ALCHEMY SCORE</div>
+              <div className="hud-score mono-num">
+                {alchemy.score} <span className="hud-unit">pts</span>
+              </div>
+            </div>
+            <div className="hud-disc-right">
+              <div className="hud-kicker">DISCOVERIES</div>
+              <div className="hud-disc-val mono-num">
+                {alchemy.unlockedCount}
+                <span className="hud-disc-total">/{alchemy.totalCount}</span>
+              </div>
+            </div>
+          </div>
+          <div className="progress-track compact">
+            <div className="progress-fill" style={{ width: `${pct}%` }} />
+          </div>
+        </button>
+
+        {/* Playback & Canvas Action Strip */}
+        <div className="sim-controls-row">
+          <button
+            type="button"
+            className={paused ? "ctrl-btn active" : "ctrl-btn"}
+            onClick={() => this.togglePause()}
+            title="Pause / Play (Space)"
+          >
+            {paused ? "▶ Play" : "❚❚ Pause"}
+          </button>
+          <button
+            type="button"
+            className="ctrl-btn"
+            onClick={() => this.undo()}
+            title="Undo Last Stroke (Z)"
+          >
+            ↶ Undo
+          </button>
+          <button
+            type="button"
+            className="ctrl-btn"
+            onClick={() => this.clearCanvas()}
+            title="Clear Canvas (R)"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            className="ctrl-btn icon-only"
+            onClick={() => this.toggleTheme()}
+            title={
+              darkMode
+                ? "Switch to Classic Paper Canvas"
+                : "Switch to Midnight Canvas"
+            }
+          >
+            {darkMode ? "☾" : "☀"}
+          </button>
+        </div>
+
+        {/* Brush Size Selector */}
+        <div className="brush-bar">
+          <span className="brush-label">BRUSH</span>
+          <div className="brush-pills">
+            {sizeMap.map((v, idx) => (
+              <button
+                type="button"
+                key={idx}
+                className={idx === size ? "brush-btn active" : "brush-btn"}
+                onClick={(e) => this.setSize(e, idx)}
+                title={`Brush ${sizeLabels[idx]} ([ or ])`}
+              >
+                <span
+                  className="brush-dot"
+                  style={{
+                    width: `${4 + idx * 3}px`,
+                    height: `${4 + idx * 3}px`,
+                  }}
+                />
+              </button>
+            ))}
+          </div>
+          <span className="brush-size-tag mono-num">{sizeLabels[size]}</span>
+        </div>
+
+        {/* Categorized Elements Palette */}
+        <div className="palette-scroll">
+          {ELEMENT_GROUPS.map((group) => {
+            const items = ELEMENTS.filter((el) => el.category === group.id);
+            return (
+              <div key={group.id} className="palette-group">
+                <div className="palette-group-label">{group.label}</div>
+                <div className="palette-grid">
+                  {items.map((el) => {
+                    const isSelected = el.id === selectedElement;
+                    const isRainbow = el.color === "rainbow";
+                    return (
+                      <button
+                        type="button"
+                        key={el.key}
+                        className={isSelected ? "el-btn selected" : "el-btn"}
+                        onClick={() => this.selectElement(el.id)}
+                        onMouseEnter={() =>
+                          this.setState({ hoveredElement: el.id })
+                        }
+                        onMouseLeave={() =>
+                          this.setState({ hoveredElement: null })
+                        }
+                        style={
+                          isSelected && !isRainbow
+                            ? {
+                                borderColor: el.color,
+                                boxShadow: `0 0 0 1px ${el.color}55, inset 0 0 14px ${el.color}28`,
+                              }
+                            : undefined
+                        }
+                        title={`${el.name}: ${el.shortTip}`}
+                      >
+                        <span
+                          className={
+                            isRainbow ? "el-dot rainbow-dot" : "el-dot"
+                          }
+                          style={
+                            isRainbow ? undefined : { backgroundColor: el.color }
+                          }
+                        />
+                        <span className="el-name">{el.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Live Selected/Hovered Element Inspector */}
+        <div className="element-inspector">
+          <div className="inspector-head">
+            <span
+              className={
+                inspected.color === "rainbow"
+                  ? "el-dot rainbow-dot"
+                  : "el-dot"
+              }
+              style={
+                inspected.color === "rainbow"
+                  ? undefined
+                  : { backgroundColor: inspected.color }
+              }
+            />
+            <span className="inspector-name">{inspected.name}</span>
+            {inspected.shortcut && (
+              <kbd className="inspector-kbd">{inspected.shortcut}</kbd>
+            )}
+          </div>
+          <div className="inspector-tip">{inspected.shortTip}</div>
+          <div className="inspector-combo">Tip: {inspected.comboHint}</div>
+        </div>
+      </div>
     );
   }
 }

@@ -1,33 +1,15 @@
 // MIT License
-
-// Copyright (c) 2017 Pavel Dobryakov
-
-// Permission is hereby granted, free of charge, to any person obtaining a copy
-// of this software and associated documentation files (the "Software"), to deal
-// in the Software without restriction, including without limitation the rights
-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-// copies of the Software, and to permit persons to whom the Software is
-// furnished to do so, subject to the following conditions:
-
-// The above copyright notice and this permission notice shall be included in all
-// copies or substantial portions of the Software.
-
-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-// SOFTWARE.
+// Copyright (c) 2017 Pavel Dobryakov (adapted for Sandspiel)
 "use strict";
-import * as dat from "dat.gui";
 import * as wasm from "../crate/pkg/sandtable_bg.wasm";
 import { compileShaders } from "./fluidShaders";
+
 const memory = wasm.memory;
 const canvas = document.getElementById("fluid-canvas");
 const sandCanvas = document.getElementById("sand-canvas");
 
-let fluidColor = [1, 1, 0.8];
+let fluidColor = [1, 1, 0.85];
+
 function iOS() {
   return (
     [
@@ -38,21 +20,26 @@ function iOS() {
       "iPhone",
       "iPod",
     ].includes(navigator.platform) ||
-    // iPad on iOS 13 detection
     (navigator.userAgent.includes("Mac") && "ontouchend" in document)
   );
 }
 
 const isIOS = iOS();
+
 function startFluid({ universe }) {
-  canvas.width = universe.width();
-  canvas.height = universe.height();
+  const width = universe.width();
+  const height = universe.height();
+
+  // Screen canvas dimensions match simulation aspect ratio
+  canvas.width = width;
+  canvas.height = height;
+
   let config = {
     TEXTURE_DOWNSAMPLE: 0,
     DENSITY_DISSIPATION: 0.98,
     VELOCITY_DISSIPATION: 0.99,
     PRESSURE_DISSIPATION: 0.8,
-    PRESSURE_ITERATIONS: 25,
+    PRESSURE_ITERATIONS: 22,
     CURL: 15,
     SPLAT_RADIUS: 0.005,
   };
@@ -76,9 +63,8 @@ function startFluid({ universe }) {
     gradientSubtractShader,
     velocityOutShader,
   } = compileShaders(gl);
-  startGUI();
 
-  function getWebGLContext(canvas) {
+  function getWebGLContext(canvasEl) {
     const params = {
       alpha: false,
       depth: false,
@@ -87,27 +73,30 @@ function startFluid({ universe }) {
       preserveDrawingBuffer: false,
     };
 
-    let gl = canvas.getContext("webgl2", params);
-    isWebGL2 = !!gl;
-    if (!isWebGL2)
-      gl =
-        canvas.getContext("webgl", params) ||
-        canvas.getContext("experimental-webgl", params);
+    let ctx = canvasEl.getContext("webgl2", params);
+    isWebGL2 = !!ctx;
+    if (!isWebGL2) {
+      ctx =
+        canvasEl.getContext("webgl", params) ||
+        canvasEl.getContext("experimental-webgl", params);
+    }
 
     let halfFloat;
     let supportLinearFiltering;
     if (isWebGL2) {
-      halfFloat = gl.getExtension("EXT_color_buffer_float");
-      supportLinearFiltering = gl.getExtension("OES_texture_float_linear");
+      halfFloat = ctx.getExtension("EXT_color_buffer_float");
+      supportLinearFiltering = ctx.getExtension("OES_texture_float_linear");
     } else {
-      halfFloat = gl.getExtension("OES_texture_half_float");
-      supportLinearFiltering = gl.getExtension("OES_texture_half_float_linear");
+      halfFloat = ctx.getExtension("OES_texture_half_float");
+      supportLinearFiltering = ctx.getExtension(
+        "OES_texture_half_float_linear"
+      );
     }
 
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    ctx.clearColor(0.0, 0.0, 0.0, 0.0);
 
     const halfFloatTexType = isWebGL2
-      ? gl.HALF_FLOAT
+      ? ctx.HALF_FLOAT
       : halfFloat.HALF_FLOAT_OES;
     let formatRGBA;
     let formatRG;
@@ -115,21 +104,26 @@ function startFluid({ universe }) {
 
     if (isWebGL2) {
       formatRGBA = getSupportedFormat(
-        gl,
-        gl.RGBA16F,
-        gl.RGBA,
+        ctx,
+        ctx.RGBA16F,
+        ctx.RGBA,
         halfFloatTexType
       );
-      formatRG = getSupportedFormat(gl, gl.RG16F, gl.RG, halfFloatTexType);
-      formatR = getSupportedFormat(gl, gl.R16F, gl.RED, halfFloatTexType);
+      formatRG = getSupportedFormat(ctx, ctx.RG16F, ctx.RG, halfFloatTexType);
+      formatR = getSupportedFormat(ctx, ctx.R16F, ctx.RED, halfFloatTexType);
     } else {
-      formatRGBA = getSupportedFormat(gl, gl.RGBA, gl.RGBA, halfFloatTexType);
-      formatRG = getSupportedFormat(gl, gl.RGBA, gl.RGBA, halfFloatTexType);
-      formatR = getSupportedFormat(gl, gl.RGBA, gl.RGBA, halfFloatTexType);
+      formatRGBA = getSupportedFormat(
+        ctx,
+        ctx.RGBA,
+        ctx.RGBA,
+        halfFloatTexType
+      );
+      formatRG = getSupportedFormat(ctx, ctx.RGBA, ctx.RGBA, halfFloatTexType);
+      formatR = getSupportedFormat(ctx, ctx.RGBA, ctx.RGBA, halfFloatTexType);
     }
 
     return {
-      gl,
+      gl: ctx,
       ext: {
         formatRGBA,
         formatRG,
@@ -140,13 +134,13 @@ function startFluid({ universe }) {
     };
   }
 
-  function getSupportedFormat(gl, internalFormat, format, type) {
-    if (!supportRenderTextureFormat(gl, internalFormat, format, type)) {
+  function getSupportedFormat(ctx, internalFormat, format, type) {
+    if (!supportRenderTextureFormat(ctx, internalFormat, format, type)) {
       switch (internalFormat) {
-        case gl.R16F:
-          return getSupportedFormat(gl, gl.RG16F, gl.RG, type);
-        case gl.RG16F:
-          return getSupportedFormat(gl, gl.RGBA16F, gl.RGBA, type);
+        case ctx.R16F:
+          return getSupportedFormat(ctx, ctx.RG16F, ctx.RG, type);
+        case ctx.RG16F:
+          return getSupportedFormat(ctx, ctx.RGBA16F, ctx.RGBA, type);
         default:
           return null;
       }
@@ -158,15 +152,15 @@ function startFluid({ universe }) {
     };
   }
 
-  function supportRenderTextureFormat(gl, internalFormat, format, type) {
-    let texture = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
+  function supportRenderTextureFormat(ctx, internalFormat, format, type) {
+    let texture = ctx.createTexture();
+    ctx.bindTexture(ctx.TEXTURE_2D, texture);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.NEAREST);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.NEAREST);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+    ctx.texImage2D(
+      ctx.TEXTURE_2D,
       0,
       internalFormat,
       4,
@@ -177,50 +171,18 @@ function startFluid({ universe }) {
       null
     );
 
-    let fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
+    let fbo = ctx.createFramebuffer();
+    ctx.bindFramebuffer(ctx.FRAMEBUFFER, fbo);
+    ctx.framebufferTexture2D(
+      ctx.FRAMEBUFFER,
+      ctx.COLOR_ATTACHMENT0,
+      ctx.TEXTURE_2D,
       texture,
       0
     );
 
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    if (status != gl.FRAMEBUFFER_COMPLETE) return false;
-    return true;
-  }
-
-  function startGUI() {
-    var gui = new dat.GUI({ width: 300 });
-    gui
-      .add(config, "TEXTURE_DOWNSAMPLE", { Full: 0, Half: 1, Quarter: 2 })
-      .name("resolution")
-      .onFinishChange(initFramebuffers);
-    gui.add(config, "DENSITY_DISSIPATION", 0.9, 1.0).name("density diffusion");
-    gui
-      .add(config, "VELOCITY_DISSIPATION", 0.9, 1.0)
-      .name("velocity diffusion");
-    gui
-      .add(config, "PRESSURE_DISSIPATION", 0.0, 1.0)
-      .name("pressure diffusion");
-    gui.add(config, "PRESSURE_ITERATIONS", 1, 60).name("iterations");
-    gui.add(config, "CURL", 0, 50).name("vorticity").step(1);
-    gui.add(config, "SPLAT_RADIUS", 0.0001, 0.01).name("splat radius");
-
-    gui
-      .add(
-        {
-          fun: () => {
-            splatStack.push(parseInt(Math.random() * 20) + 5);
-          },
-        },
-        "fun"
-      )
-      .name("Random splats");
-
-    gui.close();
+    const status = ctx.checkFramebufferStatus(ctx.FRAMEBUFFER);
+    return status === ctx.FRAMEBUFFER_COMPLETE;
   }
 
   function pointerPrototype() {
@@ -245,8 +207,9 @@ function startFluid({ universe }) {
       gl.attachShader(this.program, fragmentShader);
       gl.linkProgram(this.program);
 
-      if (!gl.getProgramParameter(this.program, gl.LINK_STATUS))
+      if (!gl.getProgramParameter(this.program, gl.LINK_STATUS)) {
         throw gl.getProgramInfoLog(this.program);
+      }
 
       const uniformCount = gl.getProgramParameter(
         this.program,
@@ -266,6 +229,8 @@ function startFluid({ universe }) {
     }
   }
 
+  // Fluid FBOs live in transposed WASM memory layout:
+  // texWidth = height (inner axis y), texHeight = width (outer axis x)
   let texWidth;
   let texHeight;
   let density;
@@ -298,8 +263,8 @@ function startFluid({ universe }) {
   );
 
   function initFramebuffers() {
-    texWidth = gl.drawingBufferWidth >> config.TEXTURE_DOWNSAMPLE;
-    texHeight = gl.drawingBufferHeight >> config.TEXTURE_DOWNSAMPLE;
+    texWidth = height >> config.TEXTURE_DOWNSAMPLE;
+    texHeight = width >> config.TEXTURE_DOWNSAMPLE;
 
     const texType = ext.halfFloatTexType;
     const rgba = ext.formatRGBA;
@@ -435,9 +400,6 @@ function startFluid({ universe }) {
     };
   }
 
-  const width = universe.width();
-  const height = universe.height();
-
   const blit = (() => {
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(
@@ -473,8 +435,6 @@ function startFluid({ universe }) {
 
   let lastTime = Date.now();
 
-  // multipleSplats(parseInt(Math.random() * 20) + 5);
-
   let winds = new Uint8Array(
     memory.buffer,
     universe.winds(),
@@ -494,9 +454,10 @@ function startFluid({ universe }) {
   );
 
   function reset() {
+    gl.viewport(0, 0, texWidth, texHeight);
     clearProgram.bind();
 
-    var texUnit = 0;
+    let texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.uniform1i(clearProgram.uniforms.uWind, texUnit++);
@@ -506,11 +467,10 @@ function startFluid({ universe }) {
     gl.uniform1i(clearProgram.uniforms.uTexture, texUnit++);
 
     gl.uniform1f(clearProgram.uniforms.value, 0);
-
     blit(density.write[1]);
     density.swap();
 
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.uniform1i(clearProgram.uniforms.uWind, texUnit++);
@@ -520,7 +480,6 @@ function startFluid({ universe }) {
     gl.uniform1i(clearProgram.uniforms.uTexture, texUnit++);
 
     gl.uniform1f(clearProgram.uniforms.value, 0);
-
     blit(pressure.write[1]);
     pressure.swap();
 
@@ -534,41 +493,51 @@ function startFluid({ universe }) {
     gl.uniform1i(clearProgram.uniforms.uTexture, texUnit++);
 
     gl.uniform1f(clearProgram.uniforms.value, 0);
-
     blit(velocity.write[1]);
     velocity.swap();
   }
 
   let sync = undefined;
 
+  function renderDisplay() {
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    displayProgram.bind();
+
+    let texUnit = 0;
+    gl.activeTexture(gl.TEXTURE0 + texUnit);
+    gl.bindTexture(gl.TEXTURE_2D, density.read[0]);
+    gl.uniform1i(displayProgram.uniforms.uTexture, texUnit++);
+    gl.uniform1f(
+      displayProgram.uniforms.uDarkMode,
+      window.sandDarkMode ? 1.0 : 0.0
+    );
+
+    blit(null);
+  }
+
   function update() {
     winds = new Uint8Array(memory.buffer, universe.winds(), width * height * 4);
-
     burnsData = new Uint8Array(
       memory.buffer,
       universe.burns(),
       width * height * 4
     );
-
-    let cell_pointer = universe.cells();
-    cellsData = new Uint8Array(memory.buffer, cell_pointer, width * height * 4);
-
-    // resizeCanvas();
+    cellsData = new Uint8Array(
+      memory.buffer,
+      universe.cells(),
+      width * height * 4
+    );
 
     const dt = Math.min((Date.now() - lastTime) / 1000, 0.016);
     lastTime = Date.now();
 
     gl.viewport(0, 0, texWidth, texHeight);
 
-    if (splatStack.length > 0) multipleSplats(splatStack);
-    // multipleSplats(1);
+    if (splatStack.length > 0) multipleSplats(splatStack.pop());
 
-    // ADVECTION
-    // velocityRead ->
-    // velocityWrite
+    // ADVECTION: velocity
     advectionProgram.bind();
-
-    var texUnit = 0;
+    let texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(advectionProgram.uniforms.uVelocity, texUnit++);
@@ -582,8 +551,6 @@ function startFluid({ universe }) {
       1.0 / texWidth,
       1.0 / texHeight
     );
-    // gl.uniform1i(advectionProgram.uniforms.uVelocity, velocity.read[2]);
-    // gl.uniform1i(advectionProgram.uniforms.uSource, velocity.read[2]);
     gl.uniform1f(advectionProgram.uniforms.dt, dt);
     gl.uniform1f(
       advectionProgram.uniforms.dissipation,
@@ -592,13 +559,14 @@ function startFluid({ universe }) {
     blit(velocity.write[1]);
     velocity.swap();
 
+    // Upload transposed WASM burns & cells buffers (height x width)
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
       gl.RGBA,
-      width,
       height,
+      width,
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
@@ -610,21 +578,16 @@ function startFluid({ universe }) {
       gl.TEXTURE_2D,
       0,
       gl.RGBA,
-      width,
       height,
+      width,
       0,
       gl.RGBA,
       gl.UNSIGNED_BYTE,
       cellsData
     );
 
-    // ADVECTION
-    // burns
-    // velocityRead
-    // densityRead ->
-    // densityWrite
-
-    var texUnit = 0;
+    // ADVECTION: density
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.uniform1i(advectionProgram.uniforms.uWind, texUnit++);
@@ -637,9 +600,6 @@ function startFluid({ universe }) {
     gl.bindTexture(gl.TEXTURE_2D, density.read[0]);
     gl.uniform1i(advectionProgram.uniforms.uSource, texUnit++);
 
-    // gl.uniform1i(advectionProgram.uniforms.uWind, burns[2]);
-    // gl.uniform1i(advectionProgram.uniforms.uVelocity, velocity.read[2]);
-    // gl.uniform1i(advectionProgram.uniforms.uSource, density.read[2]);
     gl.uniform1f(
       advectionProgram.uniforms.dissipation,
       config.DENSITY_DISSIPATION
@@ -647,42 +607,36 @@ function startFluid({ universe }) {
     blit(density.write[1]);
     density.swap();
 
-    // Splat
-    // velocityRead -> velocityWrite
-    // densityRead -> velocityWrite
+    // Wind pointer splat
     for (let i = 0; i < pointers.length; i++) {
       const pointer = pointers[i];
-      if (pointer.moved && window.UI.state.selectedElement < 0) {
+      if (
+        pointer.moved &&
+        window.UI &&
+        window.UI.state &&
+        window.UI.state.selectedElement < 0
+      ) {
         splat(pointer.x, pointer.y, pointer.dx, pointer.dy, pointer.color);
         pointer.moved = false;
       }
     }
 
     // CURL
-    // velocityRead -> curl
     curlProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(curlProgram.uniforms.uVelocity, texUnit++);
-
     gl.uniform2f(
       curlProgram.uniforms.texelSize,
       1.0 / texWidth,
       1.0 / texHeight
     );
-    // gl.uniform1i(curlProgram.uniforms.uVelocity, velocity.read[2]);
     blit(curl[1]);
 
     // VORTICITY
-    // velocityRead
-    // curl ->
-    // velocityWrite
-
     vorticityProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(vorticityProgram.uniforms.uVelocity, texUnit++);
@@ -696,39 +650,27 @@ function startFluid({ universe }) {
       1.0 / texWidth,
       1.0 / texHeight
     );
-
-    // gl.uniform1i(vorticityProgram.uniforms.uVelocity, velocity.read[2]);
-    // gl.uniform1i(vorticityProgram.uniforms.uCurl, curl[2]);
     gl.uniform1f(vorticityProgram.uniforms.curl, config.CURL);
     gl.uniform1f(vorticityProgram.uniforms.dt, dt);
     blit(velocity.write[1]);
     velocity.swap();
 
     // DIVERGENCE
-    // velocityRead ->
-    // divergence
     divergenceProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(divergenceProgram.uniforms.uVelocity, texUnit++);
-
     gl.uniform2f(
       divergenceProgram.uniforms.texelSize,
       1.0 / texWidth,
       1.0 / texHeight
     );
-    // gl.uniform1i(divergenceProgram.uniforms.uVelocity, velocity.read[2]);
     blit(divergence[1]);
 
-    // CLEAR
-    // burns
-    // pressureRead->
-    // pressureWrite
+    // CLEAR pressure
     clearProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.uniform1i(clearProgram.uniforms.uWind, texUnit++);
@@ -737,41 +679,22 @@ function startFluid({ universe }) {
     gl.bindTexture(gl.TEXTURE_2D, pressure.read[0]);
     gl.uniform1i(clearProgram.uniforms.uTexture, texUnit++);
 
-    let pressureTexId = texUnit - 1;
-
-    // let pressureTexId = pressure.read[2];
-    // gl.activeTexture(gl.TEXTURE0 + pressureTexId);
-    // gl.bindTexture(gl.TEXTURE_2D, pressure.read[0]);
-
-    // gl.uniform1i(clearProgram.uniforms.uWind, burns[2]);
-    // gl.uniform1i(clearProgram.uniforms.uTexture, pressureTexId);
     gl.uniform1f(clearProgram.uniforms.value, config.PRESSURE_DISSIPATION);
-
     blit(pressure.write[1]);
     pressure.swap();
 
     // PRESSURE
-    // divergence
-    // pressureRead->
-    // pressureWrite
     pressureProgram.bind();
-    //TODO
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, divergence[0]);
     gl.uniform1i(pressureProgram.uniforms.uDivergence, texUnit++);
-
-    // gl.activeTexture(gl.TEXTURE0 + texUnit);
-    // gl.bindTexture(gl.TEXTURE_2D, pressure.read[0]);
-    // gl.uniform1i(clearProgram.uniforms.uTexture, texUnit++);
-
     gl.uniform2f(
       pressureProgram.uniforms.texelSize,
       1.0 / texWidth,
       1.0 / texHeight
     );
-    // gl.uniform1i(pressureProgram.uniforms.uDivergence, divergence[2]);
-    pressureTexId = pressure.read[2];
+    const pressureTexId = pressure.read[2];
     gl.uniform1i(pressureProgram.uniforms.uPressure, pressureTexId);
     gl.activeTexture(gl.TEXTURE0 + pressureTexId);
     for (let i = 0; i < config.PRESSURE_ITERATIONS; i++) {
@@ -780,13 +703,9 @@ function startFluid({ universe }) {
       pressure.swap();
     }
 
-    // VELOCITY OUT
-    // velocityRead
-    // pressureRead ->
-    // velocityOut
+    // VELOCITY OUT (read back into WASM winds buffer)
     velocityOutProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(velocityOutProgram.uniforms.uTexture, texUnit++);
@@ -794,34 +713,28 @@ function startFluid({ universe }) {
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, pressure.read[0]);
     gl.uniform1i(velocityOutProgram.uniforms.uPressure, texUnit++);
-
-    // gl.uniform1i(velocityOutProgram.uniforms.uTexture, velocity.read[2]);
-    // gl.uniform1i(velocityOutProgram.uniforms.uPressure, pressure.read[2]);
     blit(velocityOut[1]);
+
     if (!isWebGL2 || isIOS) {
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, winds);
+      gl.readPixels(0, 0, height, width, gl.RGBA, gl.UNSIGNED_BYTE, winds);
     } else if (sync === undefined) {
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.readPixels(0, 0, height, width, gl.RGBA, gl.UNSIGNED_BYTE, 0);
       sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     } else {
       const status = gl.clientWaitSync(sync, 0, 0);
-
-      if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+      if (
+        status === gl.ALREADY_SIGNALED ||
+        status === gl.CONDITION_SATISFIED
+      ) {
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, winds);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.readPixels(0, 0, height, width, gl.RGBA, gl.UNSIGNED_BYTE, 0);
         sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       }
     }
 
     // GRADIENT SUBTRACT
-    // burns
-    // pressureRead
-    // velocityRead
-    // sands ->
-    // velocityWrite
     gradientSubtractProgram.bind();
-
-    var texUnit = 0;
+    texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, burns[0]);
     gl.uniform1i(gradientSubtractProgram.uniforms.uWind, texUnit++);
@@ -843,53 +756,27 @@ function startFluid({ universe }) {
       1.0 / texWidth,
       1.0 / texHeight
     );
-
-    // gl.uniform1i(gradientSubtractProgram.uniforms.uWind, burns[2]);
-    // gl.uniform1i(gradientSubtractProgram.uniforms.uPressure, pressure.read[2]);
-    // gl.uniform1i(gradientSubtractProgram.uniforms.uVelocity, velocity.read[2]);
     blit(velocity.write[1]);
     velocity.swap();
 
-    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-
-    // DISPLAY
-    // density ->
-    // null/renderbuffer?
-    displayProgram.bind();
-
-    var texUnit = 0;
-    gl.activeTexture(gl.TEXTURE0 + texUnit);
-    gl.bindTexture(gl.TEXTURE_2D, density.read[0]);
-    gl.uniform1i(displayProgram.uniforms.uTexture, texUnit++);
-
-    // gl.uniform1i(displayProgram.uniforms.uTexture, density.read[2]);
-
-    blit(null);
+    renderDisplay();
   }
 
   function splat(x, y, dx, dy, color) {
+    gl.viewport(0, 0, texWidth, texHeight);
     splatProgram.bind();
 
-    var texUnit = 0;
+    let texUnit = 0;
     gl.activeTexture(gl.TEXTURE0 + texUnit);
     gl.bindTexture(gl.TEXTURE_2D, velocity.read[0]);
     gl.uniform1i(splatProgram.uniforms.uTarget, texUnit++);
 
-    // gl.uniform1i(splatProgram.uniforms.uTarget, velocity.read[2]);
-    gl.uniform1f(
-      splatProgram.uniforms.aspectRatio,
-      canvas.width / canvas.height
-    );
-    gl.uniform2f(
-      splatProgram.uniforms.point,
-      y / canvas.height,
-      x / canvas.width
-    );
+    gl.uniform1f(splatProgram.uniforms.aspectRatio, texWidth / texHeight);
+    gl.uniform2f(splatProgram.uniforms.point, y / height, x / width);
     gl.uniform3f(splatProgram.uniforms.color, dy, dx, 1.0);
-    gl.uniform1f(
-      splatProgram.uniforms.radius,
-      (window.UI.state.size + 1) / 600
-    );
+    const sz =
+      window.UI && window.UI.state ? window.UI.state.size : 2;
+    gl.uniform1f(splatProgram.uniforms.radius, (sz + 1) / 600);
     blit(velocity.write[1]);
     velocity.swap();
 
@@ -897,7 +784,6 @@ function startFluid({ universe }) {
     gl.bindTexture(gl.TEXTURE_2D, density.read[0]);
     gl.uniform1i(splatProgram.uniforms.uTarget, texUnit++);
 
-    // gl.uniform1i(splatProgram.uniforms.uTarget, density.read[2]);
     gl.uniform3f(splatProgram.uniforms.color, color[0], color[1], color[2]);
     blit(density.write[1]);
     density.swap();
@@ -906,91 +792,78 @@ function startFluid({ universe }) {
   function multipleSplats(amount) {
     for (let i = 0; i < amount; i++) {
       const color = fluidColor;
-      const x = canvas.width * Math.random();
-      const y = canvas.height * Math.random();
+      const x = width * Math.random();
+      const y = height * Math.random();
       const dx = 1000 * (Math.random() - 0.5);
       const dy = 1000 * (Math.random() - 0.5);
       splat(x, y, dx, dy, color);
     }
   }
 
-  let boundingRect;
-  let scaleX;
-  let scaleY;
-
-  let resize = () => {
-    boundingRect = sandCanvas.getBoundingClientRect();
-    scaleX =
-      sandCanvas.width /
-      Math.ceil(window.devicePixelRatio) /
-      boundingRect.width;
-    scaleY =
-      sandCanvas.height /
-      Math.ceil(window.devicePixelRatio) /
-      boundingRect.height;
-  };
-  resize();
-  window.addEventListener("resize", resize);
-  window.addEventListener("deviceorientation", resize, true);
+  function getCoords(clientX, clientY) {
+    const rect = sandCanvas.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    return {
+      x: ((clientX - rect.left) / rect.width) * width,
+      y: ((clientY - rect.top) / rect.height) * height,
+    };
+  }
 
   sandCanvas.addEventListener("mousemove", (e) => {
-    const canvasLeft = (e.clientX - boundingRect.left) * scaleX;
-    const canvasTop = (e.clientY - boundingRect.top) * scaleY;
+    const pos = getCoords(e.clientX, e.clientY);
     pointers[0].moved = pointers[0].down;
-    pointers[0].dx = (canvasLeft - pointers[0].x) * 10.0;
-    pointers[0].dy = (canvasTop - pointers[0].y) * 10.0;
-    pointers[0].x = canvasLeft;
-    pointers[0].y = canvasTop;
+    pointers[0].dx = (pos.x - pointers[0].x) * 10.0;
+    pointers[0].dy = (pos.y - pointers[0].y) * 10.0;
+    pointers[0].x = pos.x;
+    pointers[0].y = pos.y;
   });
 
   sandCanvas.addEventListener(
     "touchmove",
     (e) => {
-      if (!window.paused) {
-        if (e.cancelable) {
-          e.preventDefault();
-        }
+      if (!window.paused && e.cancelable) {
+        e.preventDefault();
       }
       const touches = e.targetTouches;
       for (let i = 0; i < touches.length; i++) {
         let pointer = pointers[i];
+        if (!pointer) continue;
         pointer.moved = pointer.down;
-
-        const canvasLeft = (touches[i].clientX - boundingRect.left) * scaleX;
-        const canvasTop = (touches[i].clientY - boundingRect.top) * scaleY;
-
-        pointer.dx = (canvasLeft - pointer.x) * 10.0;
-        pointer.dy = (canvasTop - pointer.y) * 10.0;
-        pointer.x = canvasLeft;
-        pointer.y = canvasTop;
+        const pos = getCoords(touches[i].clientX, touches[i].clientY);
+        pointer.dx = (pos.x - pointer.x) * 10.0;
+        pointer.dy = (pos.y - pointer.y) * 10.0;
+        pointer.x = pos.x;
+        pointer.y = pos.y;
       }
     },
-    false
+    { passive: false }
   );
 
-  sandCanvas.addEventListener("mousedown", () => {
+  sandCanvas.addEventListener("mousedown", (e) => {
+    const pos = getCoords(e.clientX, e.clientY);
+    pointers[0].x = pos.x;
+    pointers[0].y = pos.y;
     pointers[0].down = true;
     pointers[0].color = fluidColor;
   });
 
-  sandCanvas.addEventListener("touchstart", (e) => {
-    if (e.cancelable) {
-      e.preventDefault();
-    }
-    const touches = e.targetTouches;
-    for (let i = 0; i < touches.length; i++) {
-      if (i >= pointers.length) pointers.push(new pointerPrototype());
-
-      const canvasLeft = (touches[i].clientX - boundingRect.left) * scaleX;
-      const canvasTop = (touches[i].clientY - boundingRect.top) * scaleY;
-
-      pointers[i].id = touches[i].identifier;
-      pointers[i].down = true;
-      pointers[i].x = canvasLeft;
-      pointers[i].y = canvasTop;
-      pointers[i].color = fluidColor;
-    }
-  });
+  sandCanvas.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.cancelable) e.preventDefault();
+      const touches = e.targetTouches;
+      for (let i = 0; i < touches.length; i++) {
+        if (i >= pointers.length) pointers.push(new pointerPrototype());
+        const pos = getCoords(touches[i].clientX, touches[i].clientY);
+        pointers[i].id = touches[i].identifier;
+        pointers[i].down = true;
+        pointers[i].x = pos.x;
+        pointers[i].y = pos.y;
+        pointers[i].color = fluidColor;
+      }
+    },
+    { passive: false }
+  );
 
   window.addEventListener("mouseup", () => {
     pointers[0].down = false;
@@ -998,12 +871,16 @@ function startFluid({ universe }) {
 
   window.addEventListener("touchend", (e) => {
     const touches = e.changedTouches;
-    for (let i = 0; i < touches.length; i++)
-      for (let j = 0; j < pointers.length; j++)
-        if (touches[i].identifier == pointers[j].id) pointers[j].down = false;
+    for (let i = 0; i < touches.length; i++) {
+      for (let j = 0; j < pointers.length; j++) {
+        if (touches[i].identifier === pointers[j].id) {
+          pointers[j].down = false;
+        }
+      }
+    }
   });
 
-  return { update, reset };
+  return { update, reset, renderDisplay };
 }
 
 export { startFluid };

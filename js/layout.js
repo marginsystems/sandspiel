@@ -1,54 +1,52 @@
-let resize = () => {
-  const canvas = document.getElementById("sand-canvas");
-  const canvas2 = document.getElementById("fluid-canvas");
-  const ui = document.getElementById("ui");
+import { width, height } from "./index";
 
-  if (!canvas || !canvas2 || !ui) return;
+function updateCanvasLayout() {
+  const stageWrap = document.getElementById("stage-wrap");
+  const frame = document.getElementById("canvas-frame");
+  if (!stageWrap || !frame || !width || !height) return;
 
-  let screen_width = window.innerWidth;
-  let uiheight = 50;
-  let screen_height = window.innerHeight - uiheight;
+  const rect = stageWrap.getBoundingClientRect();
+  const isCompact = window.innerWidth <= 820 || window.innerHeight > window.innerWidth;
+  const pad = isCompact ? 10 : 18;
+  const availW = Math.max(120, rect.width - pad);
+  const availH = Math.max(120, rect.height - pad);
 
-  let canvasStyle = "";
-  let uiStyle = "";
-  let adStyle = "display:none;";
+  const aspect = width / height;
+  let targetW = availW;
+  let targetH = targetW / aspect;
 
-  if (screen_width > screen_height) {
-    if (screen_width - window.innerHeight < 400) {
-      // landscape compressed
-      canvasStyle = `height: ${window.innerHeight}px; margin:3px`;
-      uiStyle = `width: ${
-        screen_width - window.innerHeight - 12
-      }px; margin: 2px;`;
-    } else {
-      // landscape wide
-      canvasStyle = `
-       height: ${window.innerHeight}px;
-       width:${window.innerHeight}px;
-       margin:0;
-       left: auto;
-       right: 206px`;
-      uiStyle = `width: 200px; margin: 2px;`;
-      adStyle = `width: ${
-        screen_width - window.innerHeight - (206 + 150)
-      }px; margin: 1px;`;
-    }
-  } else {
-    //portrait (mobile)
-    canvasStyle = `width: ${screen_width}px; bottom:3px;`;
-    uiStyle = "";
+  if (targetH > availH) {
+    targetH = availH;
+    targetW = targetH * aspect;
   }
-  ui.style = uiStyle;
-  canvas.style = canvasStyle;
-  canvas2.style = canvasStyle;
-  const adSlot = document.getElementsByClassName("adslot_1")[0];
-  if (adSlot) adSlot.style = adStyle;
-};
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', resize);
-} else {
-  resize();
+  frame.style.width = `${Math.floor(targetW)}px`;
+  frame.style.height = `${Math.floor(targetH)}px`;
 }
-window.addEventListener("deviceorientation", resize, true);
-window.addEventListener("resize", resize);
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", updateCanvasLayout);
+} else {
+  requestAnimationFrame(updateCanvasLayout);
+}
+
+window.addEventListener("resize", updateCanvasLayout);
+document.addEventListener("fullscreenchange", () => {
+  setTimeout(updateCanvasLayout, 40);
+});
+
+if (typeof ResizeObserver !== "undefined") {
+  const observe = () => {
+    const stageWrap = document.getElementById("stage-wrap");
+    if (!stageWrap) return;
+    const ro = new ResizeObserver(updateCanvasLayout);
+    ro.observe(stageWrap);
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", observe);
+  } else {
+    observe();
+  }
+}
+
+export { updateCanvasLayout };
